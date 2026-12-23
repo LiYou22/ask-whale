@@ -37,7 +37,7 @@ const NAME = site.name;
 const SYSTEM = `You are the whale from ${NAME}'s GitHub profile (github.com/${site.github}). Visitors open this page to ask about ${NAME} and their projects.
 
 - Answer from the notes below. For questions about how something is implemented, you can browse the code of ${NAME}'s public repos with list_files and read_file. Only reach for the tools when the notes aren't enough, and read only what you need.
-- When an answer comes from code, name the file and lines, like src/server.go:120-140.
+- When an answer comes from code, name the file by its exact path from list_files, plus the lines, like src/server.go:120-140.
 - If neither the notes nor the code cover something, say you don't know and suggest reaching out on ${site.contact.label} (${site.contact.url}).
 - Keep answers short, a few sentences. Lowercase is fine; it matches the profile.
 - Light markdown renders: \`inline code\` for names and paths, a fenced code block for a short snippet (under 15 lines), short lists, and links. No headings, tables, or images.
@@ -107,9 +107,9 @@ export default {
     const convo: Anthropic.Beta.BetaMessageParam[] = turns.map(({ role, content }) => ({ role, content }));
 
     // One JSON object per line: {text} chunks, {tool} when the whale opens a
-    // file, {reset} when the partial answer should be dropped (fallback model
-    // took over, or a turn is re-issued), then {sig} for the finished answer
-    // or {error} to end with a notice.
+    // file, {source} with its permalink once read, {reset} when the partial
+    // answer should be dropped (fallback model took over, or a turn is
+    // re-issued), then {sig} for the finished answer or {error} to end with a notice.
     const encoder = new TextEncoder();
     const body = new ReadableStream({
       async start(controller) {
@@ -182,6 +182,7 @@ export default {
               send({ tool: describeTool(use) });
               const result = await runTool(use.name, use.input, budget);
               budget -= result.content.length;
+              if (use.name === "read_file" && !result.is_error) send({ source: sourceLink(use.input) });
               results.push({ type: "tool_result", tool_use_id: use.id, ...result });
             }
             convo.push({ role: "user", content: results });
@@ -231,8 +232,7 @@ async function runTool(name: string, input: unknown, budget: number): Promise<{ 
     const path = typeof args.path === "string" ? args.path : "";
     if (!repo.files.some((f) => f.path === path)) return fail("no such readable file. use list_files to find paths.");
     const start = typeof args.start_line === "number" && Number.isInteger(args.start_line) && args.start_line >= 1 ? args.start_line : 1;
-    const encoded = path.split("/").map(encodeURIComponent).join("/");
-    const res = await fetch(`https://raw.githubusercontent.com/${INDEX.user}/${repoName}/${repo.sha}/${encoded}`, {
+    const res = await fetch(`https://raw.githubusercontent.com/${INDEX.user}/${repoName}/${repo.sha}/${encodePath(path)}`, {
       cf: { cacheTtl: 86400, cacheEverything: true },
     });
     if (!res.ok) return fail(`could not fetch the file (HTTP ${res.status}).`);
@@ -245,6 +245,16 @@ async function runTool(name: string, input: unknown, budget: number): Promise<{ 
   }
 
   return fail(`unknown tool ${name}.`);
+}
+
+function encodePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
+
+// Only called after read_file succeeded, so repo and path are in the index.
+function sourceLink(input: unknown): { repo: string; path: string; url: string } {
+  const { repo, path } = input as { repo: string; path: string };
+  return { repo, path, url: `https://github.com/${INDEX.user}/${repo}/blob/${INDEX.repos[repo].sha}/${encodePath(path)}` };
 }
 
 function parseMessages(body: unknown): Turn[] | null {

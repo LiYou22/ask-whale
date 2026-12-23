@@ -151,6 +151,41 @@
       ALLOWED_URI_REGEXP: /^https?:\/\//i,
     });
   }
+
+  // Turns citations like src/x.ts:120-140 into permalinks, but only for files
+  // the whale actually read for this answer, so a link never points nowhere.
+  // sources maps "path" and "repo/path" to the file's pinned GitHub URL.
+  function linkCitations(el, sources) {
+    if (!sources.size) return;
+    const paths = [...sources.keys()]
+      .sort((a, b) => b.length - a.length)
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const re = new RegExp(`(?<![\\w./-])(${paths.join("|")})(?::(\\d+)(?:[-–](\\d+))?)?(?![\\w/])`, "g");
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode: (n) => (n.parentElement.closest("a, pre") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.textContent;
+      const matches = [...text.matchAll(re)];
+      if (!matches.length) continue;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const { 0: whole, 1: path, 2: start, 3: end, index } of matches) {
+        frag.append(text.slice(last, index));
+        const a = document.createElement("a");
+        a.href = sources.get(path) + (start ? `#L${start}${end ? `-L${end}` : ""}` : "");
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.textContent = whole;
+        frag.append(a);
+        last = index + whole.length;
+      }
+      frag.append(text.slice(last));
+      node.replaceWith(frag);
+    }
+  }
 </script>
 
 <script>
@@ -276,6 +311,7 @@
     history.push({ role: "user", content: question });
 
     let answer = "";
+    const sources = new Map();
     let error = null;
     let sig = null;
     let mood = "broken";
@@ -308,10 +344,15 @@
             out.before(addLine("a cmd", "↳ " + msg.tool));
             setMood("reading");
           }
+          if (msg.source) {
+            sources.set(msg.source.path, msg.source.url);
+            sources.set(`${msg.source.repo}/${msg.source.path}`, msg.source.url);
+          }
           if (msg.error) error = msg.error;
           if (msg.refusal) mood = "sorry";
           if (msg.sig) sig = msg.sig;
           renderMarkdown(out, answer);
+          linkCitations(out, sources);
           out.scrollIntoView({ block: "end" });
         }
       }
