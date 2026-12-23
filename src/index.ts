@@ -17,9 +17,13 @@ interface Env {
 
 // Assistant turns carry the signature this Worker issued with them.
 type Turn = { role: "user" | "assistant"; content: string; sig?: string };
-type RepoIndex = { user: string; repos: Record<string, { sha: string; files: { path: string; size: number }[] }> };
+// symbols: [index into files, line, name, the defining line], from scripts/symbols.mjs.
+type RepoIndex = {
+  user: string;
+  repos: Record<string, { sha: string; files: { path: string; size: number }[]; symbols: [number, number, string, string][] }>;
+};
 
-const INDEX = repoIndex as RepoIndex;
+const INDEX = repoIndex as unknown as RepoIndex;
 const REPO_NAMES = Object.keys(INDEX.repos);
 
 const MAX_TURNS = 9;
@@ -31,12 +35,13 @@ const MAX_TOOL_ROUNDS = 4;
 const TOOL_OUTPUT_BUDGET = 40_000;
 const READ_LINES = 250;
 const LIST_LIMIT = 200;
+const SEARCH_LIMIT = 50;
 
 const NAME = site.name;
 
 const SYSTEM = `You are the whale from ${NAME}'s GitHub profile (github.com/${site.github}). Visitors open this page to ask about ${NAME} and their projects.
 
-- Answer from the notes below. For questions about how something is implemented, you can browse the code of ${NAME}'s public repos with list_files and read_file. Only reach for the tools when the notes aren't enough, and read only what you need.
+- Answer from the notes below. For questions about how something is implemented, you can browse the code of ${NAME}'s public repos: search_code finds where things are defined, list_files shows a repo's layout, and read_file opens a file. Only reach for the tools when the notes aren't enough, and read only what you need.
 - When an answer comes from code, name the file by its exact path from list_files, plus the lines, like src/server.go:120-140.
 - If neither the notes nor the code cover something, say you don't know and suggest reaching out on ${site.contact.label} (${site.contact.url}).
 - Keep answers short, a few sentences. Lowercase is fine; it matches the profile.
@@ -50,6 +55,20 @@ ${knowledge}
 </notes>`;
 
 const TOOLS: Anthropic.Beta.BetaTool[] = [
+  {
+    name: "search_code",
+    description: `Find where something is defined in ${NAME}'s public repos. Matches the names of functions, classes, types and constants, and file paths. Case, underscores and spaces are ignored, so "verify kernel" finds verify_kernel and verifyKernel. Not a full-text search: comments and code inside functions aren't indexed. Returns up to ${SEARCH_LIMIT} hits, each as repo, path:line and the defining line.`,
+    eager_input_streaming: true,
+    input_schema: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "A name or part of one, for example 'attention' or 'load config'." },
+        repo: { type: "string", enum: REPO_NAMES, description: "Optional, to search only one repo." },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
   {
     name: "list_files",
     description: `List readable files in one of ${NAME}'s public repos, with sizes in bytes. Pass dir to narrow down to a folder. Returns at most ${LIST_LIMIT} paths.`,
@@ -204,6 +223,10 @@ export default {
 
 function describeTool(use: Anthropic.Beta.BetaToolUseBlock): string {
   const args = (use.input ?? {}) as Record<string, unknown>;
+  if (use.name === "search_code") {
+    const repo = typeof args.repo === "string" ? args.repo : "all repos";
+    return `searching ${repo} for "${String(args.query ?? "").slice(0, 60)}"`;
+  }
   const where = [args.repo, args.path ?? args.dir].filter((x) => typeof x === "string" && x).join("/");
   return `${use.name === "read_file" ? "reading" : "listing"} ${where}`;
 }
@@ -212,12 +235,13 @@ function describeTool(use: Anthropic.Beta.BetaToolUseBlock): string {
 // input streaming), so the repo and path must both be in the build-time index.
 // That index only ever contains public repos, pinned to a commit.
 async function runTool(name: string, input: unknown, budget: number): Promise<{ content: string; is_error?: boolean }> {
-  const fail = (content: string) => ({ content, is_error: true });
   const args = (input ?? {}) as Record<string, unknown>;
+  if (budget <= 0) return fail("the reading budget for this question is used up. answer with what you have.");
+  if (name === "search_code") return searchCode(args, budget);
+
   const repoName = typeof args.repo === "string" ? args.repo : "";
   const repo = Object.hasOwn(INDEX.repos, repoName) ? INDEX.repos[repoName] : undefined;
   if (!repo) return fail(`unknown repo. public repos: ${REPO_NAMES.join(", ")}`);
-  if (budget <= 0) return fail("the reading budget for this question is used up. answer with what you have.");
 
   if (name === "list_files") {
     const dir = typeof args.dir === "string" ? args.dir.replace(/^\/+/, "") : "";
@@ -245,6 +269,40 @@ async function runTool(name: string, input: unknown, budget: number): Promise<{ 
   }
 
   return fail(`unknown tool ${name}.`);
+}
+
+function fail(content: string): { content: string; is_error: true } {
+  return { content, is_error: true };
+}
+
+const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+
+// Exact names first, then prefixes, then substrings, then file paths.
+function searchCode(args: Record<string, unknown>, budget: number): { content: string; is_error?: boolean } {
+  const raw = typeof args.query === "string" ? args.query.trim().toLowerCase() : "";
+  const query = normalize(raw);
+  if (query.length < 2) return fail("the query needs at least 2 letters or digits.");
+  const only = typeof args.repo === "string" ? args.repo : "";
+  if (only && !Object.hasOwn(INDEX.repos, only)) return fail(`unknown repo. public repos: ${REPO_NAMES.join(", ")}`);
+
+  const hits: { rank: number; text: string }[] = [];
+  for (const repoName of only ? [only] : REPO_NAMES) {
+    const { files, symbols } = INDEX.repos[repoName];
+    for (const [file, line, symbol, signature] of symbols) {
+      const s = normalize(symbol);
+      const rank = s === query ? 0 : s.startsWith(query) ? 1 : s.includes(query) ? 2 : -1;
+      if (rank >= 0) hits.push({ rank, text: `${repoName}  ${files[file].path}:${line}  ${signature}` });
+    }
+    for (const f of files) {
+      if (f.path.toLowerCase().includes(raw)) hits.push({ rank: 3, text: `${repoName}  ${f.path}  (file, ${f.size} bytes)` });
+    }
+  }
+  if (hits.length === 0) return fail(`nothing named like "${raw}". try a shorter name, or list_files.`);
+
+  hits.sort((a, b) => a.rank - b.rank);
+  const lines = hits.slice(0, SEARCH_LIMIT).map((h) => h.text);
+  if (hits.length > SEARCH_LIMIT) lines.push(`… ${hits.length - SEARCH_LIMIT} more, use a longer query or pass repo`);
+  return { content: lines.join("\n").slice(0, budget) };
 }
 
 function encodePath(path: string): string {
