@@ -1,4 +1,4 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { complete, type Message } from "./deepseek";
 import { DurableObject } from "cloudflare:workers";
 import knowledge from "./knowledge.md";
 import repoIndex from "./repos.json";
@@ -54,11 +54,11 @@ const SYSTEM = `You are the whale from ${NAME}'s GitHub profile (github.com/${si
 ${knowledge}
 </notes>`;
 
-const TOOLS: Anthropic.Tool[] = [
+const TOOLS = [
   {
     name: "search_code",
     description: `Find where something is defined in ${NAME}'s public repos. Matches the names of functions, classes, types and constants, and file paths. Case, underscores and spaces are ignored, so "verify kernel" finds verify_kernel and verifyKernel. Not a full-text search: comments and code inside functions aren't indexed. Returns up to ${SEARCH_LIMIT} hits, each as repo, path:line and the defining line.`,
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         query: { type: "string", description: "A name or part of one, for example 'attention' or 'load config'." },
@@ -71,7 +71,7 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: "list_files",
     description: `List readable files in one of ${NAME}'s public repos, with sizes in bytes. Pass dir to narrow down to a folder. Returns at most ${LIST_LIMIT} paths.`,
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         repo: { type: "string", enum: REPO_NAMES },
@@ -84,7 +84,7 @@ const TOOLS: Anthropic.Tool[] = [
   {
     name: "read_file",
     description: `Read a file from one of ${NAME}'s public repos, with line numbers, ${READ_LINES} lines at a time. Use start_line to read further.`,
-    input_schema: {
+    parameters: {
       type: "object",
       properties: {
         repo: { type: "string", enum: REPO_NAMES },
@@ -95,7 +95,7 @@ const TOOLS: Anthropic.Tool[] = [
       additionalProperties: false,
     },
   },
-];
+].map(fn => ({ type: "function", function: fn }));
 
 export default {
   async fetch(req, env): Promise<Response> {
@@ -120,12 +120,10 @@ export default {
     const limited = await checkLimits(env, rateBucket(ip));
     if (limited) return new Response(limited, { status: 429 });
 
-    // DeepSeek supports the Messages SDK's streaming and tool formats.
-    const client = new Anthropic({
-      baseURL: "https://api.deepseek.com/anthropic",
-      apiKey: env.DEEPSEEK_API_KEY,
-    });
-    const convo: Anthropic.MessageParam[] = turns.map(({ role, content }) => ({ role, content }));
+    const convo: Message[] = [
+      { role: "system", content: SYSTEM },
+      ...turns.map(({ role, content }) => ({ role, content })),
+    ];
 
     // One JSON object per line: {text} chunks, {tool} when the whale opens a
     // file, {source} with its permalink once read, {reset} when the partial
@@ -140,66 +138,48 @@ export default {
           answer += text;
           send({ text });
         };
-        const usage = { rounds: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
+        const usage = { rounds: 0, input: 0, cacheRead: 0, output: 0 };
         let budget = TOOL_OUTPUT_BUDGET;
         let badJson = 0;
 
         try {
           for (let round = 0; ; round++) {
             const lastRound = round >= MAX_TOOL_ROUNDS;
-            const stream = client.messages.stream({
-              model: env.MODEL,
-              max_tokens: 2000,
-              thinking: { type: "disabled" },
-              system: SYSTEM,
-              tools: TOOLS,
-              tool_choice: lastRound ? { type: "none" } : { type: "auto" },
-              messages: convo,
-            });
+            const message = await complete(env.DEEPSEEK_API_KEY, env.MODEL, convo, lastRound ? [] : TOOLS, sendText);
+            usage.rounds++;
+            usage.input += message.usage?.prompt_tokens ?? 0;
+            usage.cacheRead += message.usage?.prompt_cache_hit_tokens ?? 0;
+            usage.output += message.usage?.completion_tokens ?? 0;
 
-            let message: Anthropic.Message;
+            if (message.finish !== "tool_calls") {
+              if (message.finish === "length" && answer.trim()) sendText(" …");
+              if (message.finish === "content_filter") send({ error: "the whale can't answer that one.", refusal: true });
+              else if (!answer.trim()) send({ error: "the whale had nothing to say, try rephrasing." });
+              else send({ sig: await signTurn(key, question, answer) });
+              break;
+            }
+
+            let uses;
             try {
-              for await (const event of stream) {
-                if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-                  sendText(event.delta.text);
-                }
-              }
-              message = await stream.finalMessage();
-            } catch (err) {
-              // A streamed tool input can arrive as unparseable
-              // JSON; re-issue that turn a couple of times. API errors are real.
-              if (err instanceof Anthropic.APIError || badJson++ >= 2) throw err;
+              uses = message.toolCalls.map(call => ({
+                id: call.id, name: call.function.name, input: JSON.parse(call.function.arguments) as unknown,
+              }));
+            } catch {
+              if (badJson++ >= 2) throw new Error("Invalid tool arguments");
               answer = "";
               send({ reset: true });
               round--;
               continue;
             }
             badJson = 0;
-            usage.rounds++;
-            usage.input += message.usage.input_tokens;
-            usage.cacheRead += message.usage.cache_read_input_tokens ?? 0;
-            usage.cacheWrite += message.usage.cache_creation_input_tokens ?? 0;
-            usage.output += message.usage.output_tokens;
-
-            const uses = message.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
-            if (message.stop_reason !== "tool_use" || uses.length === 0) {
-              if (message.stop_reason === "max_tokens") sendText(" …");
-              if (message.stop_reason === "refusal") send({ error: "the whale can't answer that one.", refusal: true });
-              else if (!answer.trim()) send({ error: "the whale had nothing to say, try rephrasing." });
-              else send({ sig: await signTurn(key, question, answer) });
-              break;
-            }
-
-            convo.push({ role: "assistant", content: message.content });
-            const results: Anthropic.ToolResultBlockParam[] = [];
+            convo.push({ role: "assistant", content: message.content || null, tool_calls: message.toolCalls });
             for (const use of uses) {
               send({ tool: describeTool(use) });
               const result = await runTool(use.name, use.input, budget);
               budget -= result.content.length;
               if (use.name === "read_file" && !result.is_error) send({ source: sourceLink(use.input) });
-              results.push({ type: "tool_result", tool_use_id: use.id, ...result });
+              convo.push({ role: "tool", tool_call_id: use.id, content: result.content });
             }
-            convo.push({ role: "user", content: results });
           }
         } catch (err) {
           console.error(err);
@@ -216,7 +196,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-function describeTool(use: Anthropic.ToolUseBlock): string {
+function describeTool(use: { name: string; input: unknown }): string {
   const args = (use.input ?? {}) as Record<string, unknown>;
   if (use.name === "search_code") {
     const repo = typeof args.repo === "string" ? args.repo : "all repos";
