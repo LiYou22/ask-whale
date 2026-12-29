@@ -99,6 +99,7 @@ const contactLabel = await ask("…and what to call that link", isNewOwner ? "Gi
 Object.assign(config, { github, name, contact: { label: contactLabel, url: contactUrl } });
 if (isNewOwner) {
   // Everything below belonged to the previous owner of this config.
+  delete config.profileSyncUrl;
   delete config.featured;
   delete config.page;
   config.skipRepos = [];

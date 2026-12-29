@@ -2,6 +2,8 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { auth, gh, profileSha } from "./github.mjs";
+import { parseProfile, profileNotes } from "./parse-profile.mjs";
 import { loadConfig } from "./config.mjs";
 import { extractSymbols } from "./symbols.mjs";
 
@@ -15,20 +17,6 @@ const MAX_FILES_PER_REPO = 1500;
 const MAX_SYMBOLS_PER_REPO = 5000;
 const UNREADABLE = /\.(png|jpe?g|gif|webp|ico|svg|pdf|zip|gz|tar|pt|pth|ckpt|safetensors|bin|npy|npz|pkl|h5|onnx|woff2?|ttf|mp4|mov)$/i;
 const NOISE = /(^|\/)(node_modules|\.git|dist|build|__pycache__|\.venv)\/|(^|\/)(package-lock\.json|pnpm-lock\.yaml|uv\.lock|yarn\.lock)$/;
-
-// /users/<user>/repos only ever lists public repos, and private ones are filtered
-// again below, so private code can't reach the prompt. A token is optional and
-// only raises the rate limit (60/hour anonymous); in GitHub Actions it's the
-// workflow's own GITHUB_TOKEN.
-const auth = process.env.GITHUB_TOKEN ? { authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {};
-
-async function gh(path, accept = "application/vnd.github+json") {
-  const res = await fetch(`https://api.github.com${path}`, {
-    headers: { "user-agent": "ask-whale-build", accept, ...auth },
-  });
-  if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-  return accept.endsWith("sha") ? (await res.text()).trim() : res.json();
-}
 
 // One tarball per repo instead of a request per file. Only files already in
 // the index are read, so the same size, type and noise filters apply.
@@ -52,11 +40,21 @@ async function symbolsFor(repo, sha, files) {
   return symbols.slice(0, MAX_SYMBOLS_PER_REPO);
 }
 
-const repos = (await gh(`/users/${USER}/repos?type=owner&per_page=100`)).filter(
-  (r) => !r.private && !r.fork && !SKIP.has(r.name),
-);
-
+const owned = (await gh(`/users/${USER}/repos?type=owner&per_page=100`)).filter(r => !r.private && !r.fork);
+const repos = owned.filter(r => !SKIP.has(r.name));
 const index = { user: USER, repos: {} };
+let profile = "";
+if (config.profileSyncUrl) {
+  if (!owned.some(r => r.name === USER)) throw new Error("Public profile repo not found");
+  const sha = await profileSha(USER);
+  const res = await fetch(`https://raw.githubusercontent.com/${USER}/${USER}/${sha}/README.md`);
+  if (!res.ok) throw new Error(`Profile README: HTTP ${res.status}`);
+  const parsed = parseProfile(await res.text(), USER, repos);
+  profile = profileNotes(config, parsed);
+  // The page (including deploy:fast) must use the same snapshot as the prompt.
+  index.profile = { sha, featured: parsed.featured };
+  console.log(`Profile ${sha}: ${parsed.featured.map(p => p.name).join(", ")}`);
+}
 const sections = await Promise.all(
   repos.map(async (r) => {
     // Pin to a commit so the file list and what read_file fetches always agree.
@@ -82,7 +80,7 @@ const sections = await Promise.all(
 );
 
 const about = await readFile(new URL(`../${config.notes}`, import.meta.url), "utf8");
-const out = [about, ...sections].join("\n\n").replace(/<!--[\s\S]*?-->/g, "");
+const out = [profile, about, ...sections].join("\n\n").replace(/<!--[\s\S]*?-->/g, "");
 await writeFile(new URL("../src/knowledge.md", import.meta.url), out);
 await writeFile(new URL("../src/repos.json", import.meta.url), JSON.stringify(index));
 

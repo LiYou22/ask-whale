@@ -273,8 +273,8 @@
         "anything else goes to the whale.",
       ].join("\n"));
     } else if (cmd === "/projects" || cmd === "ls") {
-      for (const { repo, desc } of CONFIG.featured) {
-        addLine("a cmd", { text: repo, href: `${PROFILE}/${repo}` }, desc ? `  ${desc}` : "");
+      for (const { repo, name, desc } of CONFIG.featured) {
+        addLine("a cmd", { text: name || repo, href: `${PROFILE}/${repo}` }, desc ? `  ${desc}` : "");
       }
       addLine("a cmd", "more at ", { text: `github.com/${CONFIG.github}`, href: PROFILE });
     } else if (cmd === "/about") {

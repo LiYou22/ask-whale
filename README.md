@@ -28,7 +28,7 @@ you'll need a free [cloudflare](https://dash.cloudflare.com/sign-up) account and
 cloudflare copies this repo into your github and deploys it. it asks for `DEEPSEEK_API_KEY` and `TURNSTILE_SECRET` on the way. afterwards, in your copy:
 
 1. in the cloudflare dashboard → turnstile, add a widget (mode: managed) for your worker's `*.workers.dev` hostname. its secret is `TURNSTILE_SECRET`.
-2. edit `whale.config.json`: your github username, name, and the widget's site key. it still describes me until you do.
+2. edit `whale.config.json`: your github username, name, and the widget's site key. remove `profileSyncUrl` unless you have configured your own profile sync.
 3. push. cloudflare redeploys.
 
 `pnpm run setup` does all of this for you, which is why it's the recommended path.
@@ -46,12 +46,16 @@ the worker serves the badge itself, so there's nothing to copy into your profile
 
 ## make it yours
 
-everything personal lives in two files:
+by default, edit these two files:
 
 | file | what |
 |---|---|
 | `whale.config.json` | github username, name, contact link, featured projects for `/projects`, example questions, caption, repos to skip, turnstile site key, and optionally your own ascii mascot (`mascot.art`, `mascot.moods`) |
 | `knowledge/about.md` | a few public lines about you. **anything here can be quoted to any visitor** |
+
+this instance sets `profileSyncUrl` to the public worker URL in `whale.config.json`. the build reads the public `<user>/<user>` profile README at a single commit. it takes school, focus and optional hobbies from the terminal intro, and uses the project links and descriptions for `/projects`, example questions and chat context. `knowledge/about.md` holds optional extra notes.
+
+to use this mode, follow [the profile format](https://github.com/LiYou22/LiYou22/blob/main/README.md). keep the `❯ intro` and `❯ selected-projects` headings in bold HTML, with one linked public repo per line. a malformed profile or unavailable project stops the build before deployment. remove `profileSyncUrl` for manual configuration. setup does this automatically when you switch owners.
 
 the whale also reads the readme of every public, non-fork repo you own, and can open their files when a question needs code.
 
@@ -71,7 +75,9 @@ for an existing worker, run `pnpm exec wrangler secret put DEEPSEEK_API_KEY` bef
 
 ## keep it fresh
 
-knowledge is a snapshot from the last deploy. `.github/workflows/refresh.yml` redeploys daily and on every push once you add two repository secrets:
+knowledge is a snapshot from the last deploy. `.github/workflows/refresh.yml` redeploys daily and on pushes to main. with profile sync enabled, other hourly runs compare the latest profile commit to the deployed `/profile.json` and skip the rebuild when unchanged. a failed deployment leaves the old commit live for the next check.
+
+add two repository secrets to enable deployment:
 
 - `CLOUDFLARE_API_TOKEN`: dashboard → my profile → api tokens → "edit cloudflare workers" template
 - `CLOUDFLARE_ACCOUNT_ID`: dashboard → workers & pages, right sidebar

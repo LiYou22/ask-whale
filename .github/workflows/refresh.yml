@@ -6,7 +6,8 @@ name: refresh
 
 on:
   schedule:
-    - cron: "17 6 * * *"
+    - cron: "17 6 * * *"         # daily full rebuild (UTC)
+    - cron: "17 0-5,7-23 * * *"  # other hours only rebuild on profile changes
   push:
     branches: [main]
   workflow_dispatch:
@@ -16,7 +17,7 @@ permissions:
 
 concurrency:
   group: refresh
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -41,8 +42,17 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - if: env.CLOUDFLARE_API_TOKEN != ''
-        run: pnpm install --frozen-lockfile
+      - name: Compare GitHub profile with live snapshot
+        id: profile
+        if: env.CLOUDFLARE_API_TOKEN != '' && github.event.schedule == '17 0-5,7-23 * * *'
+        run: node scripts/check-profile.mjs >> "$GITHUB_OUTPUT"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - if: env.CLOUDFLARE_API_TOKEN != '' && steps.profile.outputs.refresh != 'false'
+        run: |
+          pnpm install --frozen-lockfile
+          node --experimental-strip-types --test tests/*.test.mjs
 
       - name: Install a pending DeepSeek key on the Worker
         if: env.CLOUDFLARE_API_TOKEN != '' && github.event_name == 'push'
@@ -53,7 +63,7 @@ jobs:
             printf '%s' "$PENDING_KEY" | pnpm exec wrangler secret put DEEPSEEK_API_KEY
           fi
 
-      - if: env.CLOUDFLARE_API_TOKEN != ''
+      - if: env.CLOUDFLARE_API_TOKEN != '' && steps.profile.outputs.refresh != 'false'
         run: pnpm run deploy
         env:
           # Only raises the GitHub API rate limit for the knowledge build; the

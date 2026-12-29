@@ -1,8 +1,22 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { examples } from "./parse-profile.mjs";
 import { loadConfig } from "./config.mjs";
 
 const root = new URL("../", import.meta.url);
 const config = await loadConfig();
+await mkdir(new URL("public/", root), { recursive: true });
+const marker = new URL("public/profile.json", root);
+if (config.profileSyncUrl) {
+  const { user, profile } = JSON.parse(await readFile(new URL("src/repos.json", root), "utf8"));
+  if (user !== config.github || !profile?.sha || !profile.featured?.length) {
+    throw new Error("Missing profile snapshot. Run pnpm run generate first.");
+  }
+  config.featured = profile.featured;
+  config.page.examples = examples(config.name, profile.featured);
+  await writeFile(marker, JSON.stringify({ user, sha: profile.sha }));
+} else {
+  await rm(marker, { force: true });
+}
 
 const html = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const fill = (template, vars) => template.replace(/\{\{(\w+)\}\}/g, (_, key) => vars[key]);
@@ -31,7 +45,6 @@ const pageConfig = JSON.stringify({
 
 if (!config.turnstileSiteKey) console.warn("whale.config.json: turnstileSiteKey is empty, the page can't get past verification");
 
-await mkdir(new URL("public/", root), { recursive: true });
 const template = await readFile(new URL("web/index.html", root), "utf8");
 await writeFile(
   new URL("public/index.html", root),

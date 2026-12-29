@@ -45,6 +45,7 @@ export async function loadConfig() {
     github: raw.github.trim(),
     name,
     contact: raw.contact ?? { label: "GitHub", url: `https://github.com/${raw.github.trim()}` },
+    profileSyncUrl: raw.profileSyncUrl,
     skipRepos: raw.skipRepos ?? [],
     notes: raw.notes ?? "knowledge/about.md",
     featured: raw.featured ?? [],
