@@ -5,9 +5,9 @@ import repoIndex from "./repos.json";
 import site from "./site.json";
 
 interface Env {
-  ANTHROPIC_API_KEY: string;
+  DEEPSEEK_API_KEY: string;
   TURNSTILE_SECRET: string;
-  // Optional; derived from ANTHROPIC_API_KEY when unset.
+  // Optional; derived from DEEPSEEK_API_KEY when unset.
   HISTORY_KEY?: string;
   LIMITER: DurableObjectNamespace<RateLimiter>;
   MODEL: string;
@@ -54,11 +54,10 @@ const SYSTEM = `You are the whale from ${NAME}'s GitHub profile (github.com/${si
 ${knowledge}
 </notes>`;
 
-const TOOLS: Anthropic.Beta.BetaTool[] = [
+const TOOLS: Anthropic.Tool[] = [
   {
     name: "search_code",
     description: `Find where something is defined in ${NAME}'s public repos. Matches the names of functions, classes, types and constants, and file paths. Case, underscores and spaces are ignored, so "verify kernel" finds verify_kernel and verifyKernel. Not a full-text search: comments and code inside functions aren't indexed. Returns up to ${SEARCH_LIMIT} hits, each as repo, path:line and the defining line.`,
-    eager_input_streaming: true,
     input_schema: {
       type: "object",
       properties: {
@@ -72,7 +71,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "list_files",
     description: `List readable files in one of ${NAME}'s public repos, with sizes in bytes. Pass dir to narrow down to a folder. Returns at most ${LIST_LIMIT} paths.`,
-    eager_input_streaming: true,
     input_schema: {
       type: "object",
       properties: {
@@ -86,7 +84,6 @@ const TOOLS: Anthropic.Beta.BetaTool[] = [
   {
     name: "read_file",
     description: `Read a file from one of ${NAME}'s public repos, with line numbers, ${READ_LINES} lines at a time. Use start_line to read further.`,
-    eager_input_streaming: true,
     input_schema: {
       type: "object",
       properties: {
@@ -109,6 +106,7 @@ export default {
 
     const payload = (await req.json().catch(() => null)) as { token?: unknown } | null;
     const turns = parseMessages(payload);
+    if (!env.DEEPSEEK_API_KEY) return new Response("chat is unavailable", { status: 503 });
     const key = await historyKey(env);
     if (!turns || !(await verifyHistory(key, turns))) return new Response("bad request", { status: 400 });
     const question = turns[turns.length - 1].content;
@@ -122,13 +120,17 @@ export default {
     const limited = await checkLimits(env, rateBucket(ip));
     if (limited) return new Response(limited, { status: 429 });
 
-    const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
-    const convo: Anthropic.Beta.BetaMessageParam[] = turns.map(({ role, content }) => ({ role, content }));
+    // DeepSeek supports the Messages SDK's streaming and tool formats.
+    const client = new Anthropic({
+      baseURL: "https://api.deepseek.com/anthropic",
+      apiKey: env.DEEPSEEK_API_KEY,
+    });
+    const convo: Anthropic.MessageParam[] = turns.map(({ role, content }) => ({ role, content }));
 
     // One JSON object per line: {text} chunks, {tool} when the whale opens a
     // file, {source} with its permalink once read, {reset} when the partial
-    // answer should be dropped (fallback model took over, or a turn is
-    // re-issued), then {sig} for the finished answer or {error} to end with a notice.
+    // answer should be dropped before a retry, then {sig} for the finished
+    // answer or {error} to end with a notice.
     const encoder = new TextEncoder();
     const body = new ReadableStream({
       async start(controller) {
@@ -145,33 +147,26 @@ export default {
         try {
           for (let round = 0; ; round++) {
             const lastRound = round >= MAX_TOOL_ROUNDS;
-            const stream = client.beta.messages.stream({
+            const stream = client.messages.stream({
               model: env.MODEL,
               max_tokens: 2000,
-              betas: ["server-side-fallback-2026-07-01"],
-              fallbacks: "default",
-              output_config: { effort: "low" },
-              system: [{ type: "text", text: SYSTEM, cache_control: { type: "ephemeral" } }],
-              // Caches the growing conversation, so each tool round only pays for what's new.
-              cache_control: { type: "ephemeral" },
+              thinking: { type: "disabled" },
+              system: SYSTEM,
               tools: TOOLS,
               tool_choice: lastRound ? { type: "none" } : { type: "auto" },
               messages: convo,
             });
 
-            let message: Anthropic.Beta.BetaMessage;
+            let message: Anthropic.Message;
             try {
               for await (const event of stream) {
-                if (event.type === "content_block_start" && event.content_block.type === "fallback") {
-                  answer = "";
-                  send({ reset: true });
-                } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+                if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
                   sendText(event.delta.text);
                 }
               }
               message = await stream.finalMessage();
             } catch (err) {
-              // With eager input streaming a tool input can arrive as unparseable
+              // A streamed tool input can arrive as unparseable
               // JSON; re-issue that turn a couple of times. API errors are real.
               if (err instanceof Anthropic.APIError || badJson++ >= 2) throw err;
               answer = "";
@@ -186,7 +181,7 @@ export default {
             usage.cacheWrite += message.usage.cache_creation_input_tokens ?? 0;
             usage.output += message.usage.output_tokens;
 
-            const uses = message.content.filter((b): b is Anthropic.Beta.BetaToolUseBlock => b.type === "tool_use");
+            const uses = message.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
             if (message.stop_reason !== "tool_use" || uses.length === 0) {
               if (message.stop_reason === "max_tokens") sendText(" …");
               if (message.stop_reason === "refusal") send({ error: "the whale can't answer that one.", refusal: true });
@@ -196,7 +191,7 @@ export default {
             }
 
             convo.push({ role: "assistant", content: message.content });
-            const results: Anthropic.Beta.BetaToolResultBlockParam[] = [];
+            const results: Anthropic.ToolResultBlockParam[] = [];
             for (const use of uses) {
               send({ tool: describeTool(use) });
               const result = await runTool(use.name, use.input, budget);
@@ -221,7 +216,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-function describeTool(use: Anthropic.Beta.BetaToolUseBlock): string {
+function describeTool(use: Anthropic.ToolUseBlock): string {
   const args = (use.input ?? {}) as Record<string, unknown>;
   if (use.name === "search_code") {
     const repo = typeof args.repo === "string" ? args.repo : "all repos";
@@ -231,8 +226,7 @@ function describeTool(use: Anthropic.Beta.BetaToolUseBlock): string {
   return `${use.name === "read_file" ? "reading" : "listing"} ${where}`;
 }
 
-// Tool inputs are untrusted model output (and unvalidated by the API under eager
-// input streaming), so the repo and path must both be in the build-time index.
+// Tool inputs are untrusted, so the repo and path must both be in the build-time index.
 // That index only ever contains public repos, pinned to a commit.
 async function runTool(name: string, input: unknown, budget: number): Promise<{ content: string; is_error?: boolean }> {
   const args = (input ?? {}) as Record<string, unknown>;
@@ -342,7 +336,7 @@ async function historyKey(env: Env): Promise<CryptoKey> {
 
   // One less secret to set up: derive the signing key from the API key, which
   // is already secret. Rotating the API key just invalidates open chats.
-  const base = await crypto.subtle.importKey("raw", encode(env.ANTHROPIC_API_KEY), "HKDF", false, ["deriveKey"]);
+  const base = await crypto.subtle.importKey("raw", encode(env.DEEPSEEK_API_KEY), "HKDF", false, ["deriveKey"]);
   const params = { name: "HKDF", hash: "SHA-256", salt: encode("ask-whale"), info: encode("history-signing-v1") };
   return crypto.subtle.deriveKey(params, base, { ...hmac, length: 256 }, false, usages);
 }
@@ -392,7 +386,7 @@ function rateBucket(ip: string): string {
 
 // Each client bucket and the global count is its own Durable Object, and a
 // Durable Object handles one request at a time, so concurrent requests can't
-// race past a limit. The hard cap on spend is still the Anthropic Console limit.
+// race past a limit.
 async function checkLimits(env: Env, bucket: string): Promise<string | null> {
   const client = env.LIMITER.get(env.LIMITER.idFromName(`client:${bucket}`));
   if (!(await client.take(Number(env.PER_IP_DAILY)))) return "daily limit reached, come back tomorrow.";

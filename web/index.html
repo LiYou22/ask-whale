@@ -84,7 +84,7 @@
   <button id="send" aria-label="ask">↵</button>
 </form>
 <div id="turnstile"></div>
-<footer>answers by claude, may be wrong · <a href="{{profileUrl}}">back to profile</a></footer>
+<footer>answers by deepseek, may be wrong · <a href="{{profileUrl}}">back to profile</a></footer>
 
 <!-- Generated from whale.config.json by scripts/build-page.mjs. -->
 <script id="whale-config" type="application/json">{{config}}</script>
@@ -278,7 +278,7 @@
       }
       addLine("a cmd", "more at ", { text: `github.com/${CONFIG.github}`, href: PROFILE });
     } else if (cmd === "/about") {
-      addLine("a cmd", `a tiny agent that knows ${CONFIG.name}'s public repos. answers by claude, may be wrong. built with `,
+      addLine("a cmd", `a tiny agent that knows ${CONFIG.name}'s public repos. answers by deepseek, may be wrong. built with `,
         { text: "ask-whale", href: "https://github.com/LiYou22/ask-whale" });
     } else if (cmd === "/whale") {
       addLine("a cmd", "the whale does a little flip.");

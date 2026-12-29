@@ -44,6 +44,15 @@ jobs:
       - if: env.CLOUDFLARE_API_TOKEN != ''
         run: pnpm install --frozen-lockfile
 
+      - name: Install a pending DeepSeek key on the Worker
+        if: env.CLOUDFLARE_API_TOKEN != '' && github.event_name == 'push'
+        env:
+          PENDING_KEY: ${{ secrets.PENDING_DEEPSEEK_API_KEY }}
+        run: |
+          if [ -n "$PENDING_KEY" ]; then
+            printf '%s' "$PENDING_KEY" | pnpm exec wrangler secret put DEEPSEEK_API_KEY
+          fi
+
       - if: env.CLOUDFLARE_API_TOKEN != ''
         run: pnpm run deploy
         env:

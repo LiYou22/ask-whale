@@ -22,7 +22,6 @@ tag = "v1"
 new_sqlite_classes = ["RateLimiter"]
 
 [vars]
-MODEL = "claude-sonnet-5-5"
+MODEL = "deepseek-flash"
 PER_IP_DAILY = "20"
-# Worst case is ~$0.03 per code-reading question, so 100/day stays near $100/month.
 GLOBAL_DAILY = "100"

@@ -164,23 +164,22 @@ if (config.turnstileSiteKey) {
   done(`created a widget for ${host}; its site key is now in whale.config.json`);
 }
 
-// 4. Claude API key.
-step(4, "Claude API key");
+// 4. DeepSeek API key.
+step(4, "DeepSeek API key");
 const existing = wrangler(["secret", "list", "--format", "json"]);
-const haveKey = existing.status === 0 && JSON.parse(existing.stdout || "[]").some((s) => s.name === "ANTHROPIC_API_KEY");
-note("From console.anthropic.com → API keys. It is sent straight to Cloudflare as a Worker secret.");
-note("Set a monthly spend limit on that Console organization too; it is the hard cap on cost.");
+const haveKey = existing.status === 0 && JSON.parse(existing.stdout || "[]").some((s) => s.name === "DEEPSEEK_API_KEY");
+note("From platform.deepseek.com/api_keys → API keys. It is sent straight to Cloudflare as a Worker secret.");
 const apiKey = await askSecret(haveKey ? "API key (Enter to keep the current one)" : "API key");
 if (!apiKey && !haveKey) throw new Error("an API key is required");
 
 // 5. Deploy, then set secrets (the Worker has to exist first).
 step(5, "Deploy");
 if (DRY) {
-  const toSet = [apiKey && "ANTHROPIC_API_KEY", (turnstileSecret || !config.turnstileSiteKey) && "TURNSTILE_SECRET"].filter(Boolean);
+  const toSet = [apiKey && "DEEPSEEK_API_KEY", (turnstileSecret || !config.turnstileSiteKey) && "TURNSTILE_SECRET"].filter(Boolean);
   note(`would run \`pnpm run deploy\`${toSet.length ? `, then set ${toSet.join(" and ")}` : ""}`);
 } else {
   if (pnpm(["run", "deploy"], { inherit: true }).status !== 0) throw new Error("deploy failed");
-  const secrets = { ...(apiKey && { ANTHROPIC_API_KEY: apiKey }), ...(turnstileSecret && { TURNSTILE_SECRET: turnstileSecret }) };
+  const secrets = { ...(apiKey && { DEEPSEEK_API_KEY: apiKey }), ...(turnstileSecret && { TURNSTILE_SECRET: turnstileSecret }) };
   for (const [secretName, value] of Object.entries(secrets)) {
     const res = wrangler(["secret", "put", secretName], { input: value });
     if (res.status !== 0) throw new Error(`setting ${secretName} failed:\n${res.stderr}`);

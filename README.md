@@ -8,13 +8,13 @@ a little whale for your github profile that answers questions about your work. i
 
 ## get your own whale in three steps
 
-you'll need a free [cloudflare](https://dash.cloudflare.com/sign-up) account and a claude api key from [console.anthropic.com](https://console.anthropic.com).
+you'll need a free [cloudflare](https://dash.cloudflare.com/sign-up) account and a deepseek api key from [platform.deepseek.com/api_keys](https://platform.deepseek.com/api_keys).
 
 1. **clone it**
    ```sh
    git clone https://github.com/LiYou22/ask-whale && cd ask-whale && npx pnpm@10 install
    ```
-2. **run setup.** it asks for your github username, logs you into cloudflare, creates the turnstile bot check, asks for your claude key, and deploys.
+2. **run setup.** it asks for your github username, logs you into cloudflare, creates the turnstile bot check, asks for your deepseek key, and deploys.
    ```sh
    npx pnpm@10 run setup    # `run` matters: plain `pnpm setup` is a pnpm builtin
    ```
@@ -25,7 +25,7 @@ you'll need a free [cloudflare](https://dash.cloudflare.com/sign-up) account and
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/LiYou22/ask-whale)
 
-cloudflare copies this repo into your github and deploys it. it asks for `ANTHROPIC_API_KEY` and `TURNSTILE_SECRET` on the way. afterwards, in your copy:
+cloudflare copies this repo into your github and deploys it. it asks for `DEEPSEEK_API_KEY` and `TURNSTILE_SECRET` on the way. afterwards, in your copy:
 
 1. in the cloudflare dashboard → turnstile, add a widget (mode: managed) for your worker's `*.workers.dev` hostname. its secret is `TURNSTILE_SECRET`.
 2. edit `whale.config.json`: your github username, name, and the widget's site key. it still describes me until you do.
@@ -55,17 +55,11 @@ everything personal lives in two files:
 
 the whale also reads the readme of every public, non-fork repo you own, and can open their files when a question needs code.
 
-## what it costs
+## model and costs
 
-| | |
-|---|---|
-| a question answered from readmes | ~$0.01 |
-| a question that reads code (measured) | ~$0.03 |
-| default limits | 20 questions per person per day, 100 total per day |
-| worst case at the default limits | ~$100/month |
-| cloudflare (workers, durable objects, turnstile) | free tier |
+the worker uses `deepseek-flash` with thinking disabled. it allows 20 questions per person and 100 total per day. change `MODEL`, `PER_IP_DAILY` and `GLOBAL_DAILY` in `wrangler.toml`. costs depend on [deepseek token pricing](https://api-docs.deepseek.com/quick_start/pricing) and how much code the whale reads.
 
-model is claude sonnet 5.5 at low effort; change `MODEL` and the limits in `wrangler.toml`. **set a monthly spend limit on your anthropic console organization**; that's the real cap. on a claude max plan, the monthly api credit can cover it.
+for an existing worker, run `pnpm exec wrangler secret put DEEPSEEK_API_KEY` before deploying. paste the key when prompted. if you don't set `HISTORY_KEY`, changing the api key invalidates open chats.
 
 ## how it stays safe
 
@@ -73,7 +67,7 @@ model is claude sonnet 5.5 at low effort; change `MODEL` and the limits in `wran
 - **signed history.** tampered chat history gets rejected.
 - **rate limited.** a bot check on every question, plus daily caps per person and overall.
 - **safe rendering.** answers can't inject html or images.
-- **no chat logs.** questions go to the claude api, but the worker keeps nothing.
+- **no chat logs.** questions go to the deepseek api, but the worker keeps nothing.
 
 ## keep it fresh
 
@@ -85,7 +79,7 @@ knowledge is a snapshot from the last deploy. `.github/workflows/refresh.yml` re
 ## develop
 
 ```sh
-cp .dev.vars.example .dev.vars     # add a claude key; turnstile test key is in there
+cp .dev.vars.example .dev.vars     # add a deepseek key; turnstile test key is in there
 npx pnpm@10 run dev
 npx pnpm@10 run deploy:fast        # page/prompt changes only, skips the github fetch
 ```

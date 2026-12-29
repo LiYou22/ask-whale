@@ -14,8 +14,8 @@
   },
   "cloudflare": {
     "bindings": {
-      "ANTHROPIC_API_KEY": {
-        "description": "Claude API key from console.anthropic.com. Set a spend limit on that organization."
+      "DEEPSEEK_API_KEY": {
+        "description": "DeepSeek API key from platform.deepseek.com/api_keys."
       },
       "TURNSTILE_SECRET": {
         "description": "Secret key of a Turnstile widget (Cloudflare dashboard → Turnstile) whose hostname is this Worker's workers.dev address."
